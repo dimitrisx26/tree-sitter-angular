@@ -37,6 +37,8 @@ module.exports = grammar(HTML, {
         prec(1, $.icu_expression),
         prec(1, $.interpolation),
         prec(1, $._any_statement),
+        // A bare `&` (not an entity) is invalid HTML but accepted by browsers and Angular.
+        alias(token(prec(-1, '&')), $.text),
         original,
       ),
 
@@ -218,7 +220,7 @@ module.exports = grammar(HTML, {
         field('value', $.expression),
         ';',
         alias('track', $.special_keyword),
-        field('track', $.expression),
+        field('track', $._any_expression),
       ),
 
     for_reference: ($) =>
@@ -340,7 +342,7 @@ module.exports = grammar(HTML, {
 
     assignment_expression: ($) =>
       seq(
-        field('name', choice($.member_expression, $.identifier)),
+        field('name', choice($.member_expression, $.bracket_expression, $.identifier)),
         '=',
         field('value', $._any_expression),
       ),
@@ -458,13 +460,17 @@ module.exports = grammar(HTML, {
     _binding_assignment: ($) =>
       choice(
         seq('=', alias($._empty_quoted_string, '""')),
+        seq('=', $._double_quote, optional($._binding_statements), $._double_quote),
+        seq('=', $._single_quote, optional($._binding_statements), $._single_quote),
+      ),
+
+    _binding_statements: ($) =>
+      choice(
         seq(
-          '=',
-          $._double_quote,
-          optional(choice($._any_expression, $.assignment_expression)),
+          choice($._any_expression, $.assignment_expression),
           repeat(seq(';', optional(choice($._any_expression, $.assignment_expression)))),
-          $._double_quote,
         ),
+        repeat1(seq(';', optional(choice($._any_expression, $.assignment_expression)))),
       ),
 
     binding_identifier: () => /[-a-zA-Z_\$][-a-zA-Z0-9_\$]*/,
@@ -521,7 +527,10 @@ module.exports = grammar(HTML, {
 
     // Unary expression
     unary_expression: ($) =>
-      seq(field('operator', alias('!', $.unary_operator)), field('value', choice($.expression, $.unary_expression))),
+      seq(
+        field('operator', alias(choice('!', '-', '+'), $.unary_operator)),
+        field('value', choice($.expression, $.unary_expression)),
+      ),
 
     // Binary expression
     binary_expression: ($) =>
@@ -530,7 +539,7 @@ module.exports = grammar(HTML, {
         seq(
           field('left', $.expression),
           field('operator', $._binary_op),
-          field('right', choice($.binary_expression, $.expression)),
+          field('right', choice($.binary_expression, $.expression, $.unary_expression)),
         ),
       ),
 
@@ -583,7 +592,7 @@ module.exports = grammar(HTML, {
       seq(field('name', $.identifier), optional(field('arguments', $.pipe_arguments))),
 
     pipe_arguments: ($) => repeat1($._pipe_argument),
-    _pipe_argument: ($) => seq(':', $._primitive),
+    _pipe_argument: ($) => seq(':', optional(alias(choice('-', '+'), $.unary_operator)), $._primitive),
 
     // ---------- Primitives ----------
     _primitive: ($) =>
@@ -619,8 +628,8 @@ module.exports = grammar(HTML, {
       seq(
         '[',
         optional(seq(
-          choice($.expression, $.unary_expression, $.spread),
-          repeat(seq(',', choice($.expression, $.unary_expression, $.spread))),
+          choice($._any_expression, $.spread),
+          repeat(seq(',', choice($._any_expression, $.spread))),
         )),
         ']',
       ),
@@ -677,9 +686,20 @@ module.exports = grammar(HTML, {
       ),
     arguments: ($) =>
       seq(
-        choice($._primitive, $.binary_expression, $.unary_expression, $._timed_argument, $.spread, $.arrow_function),
-        repeat(seq(',', choice($._primitive, $.spread, $.arrow_function))),
+        choice(
+          $._primitive,
+          $.binary_expression,
+          $.unary_expression,
+          $._timed_argument,
+          $.spread,
+          $.arrow_function,
+          alias($._piped_argument, $.expression),
+        ),
+        repeat(seq(',', choice($._primitive, $.spread, $.arrow_function, alias($._piped_argument, $.expression)))),
       ),
+
+    // `fn(value | pipe)`: only wrapped in an expression node when a pipe is present.
+    _piped_argument: ($) => seq($._primitive, field('pipes', $.pipe_sequence)),
 
     _timed_argument: ($) => seq($.number, $.unit),
 
@@ -703,6 +723,7 @@ module.exports = grammar(HTML, {
         PREC.CALL,
         seq(
           field('object', $._primitive),
+          optional('?.'),
           '[',
           field('property', $._any_expression),
           ']',
